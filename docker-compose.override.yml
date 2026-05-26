@@ -1,0 +1,54 @@
+# docker-compose.override.yml
+# Automatically applied on top of docker-compose.yml during local development.
+# Adds volume mounts for hot-reload, exposes extra ports for debugging.
+# Do NOT commit secrets here — use .env file.
+
+version: "3.9"
+
+services:
+  backend:
+    volumes:
+      - ./backend:/app           # Hot-reload: code changes reflected immediately
+      - uploads_data:/app/uploads
+    environment:
+      APP_ENV: development
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app"
+
+  worker:
+    volumes:
+      - ./backend:/app
+      - uploads_data:/app/uploads
+    environment:
+      APP_ENV: development
+      PYTHONUNBUFFERED: "1"
+    command: celery -A app.workers.celery_app worker --loglevel=debug --concurrency=1
+
+  frontend:
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules        # Prevent host node_modules from overriding
+      - /app/.next               # Preserve Next.js build cache
+    environment:
+      NODE_ENV: development
+      NEXT_TELEMETRY_DISABLED: "1"
+    command: npm run dev
+
+  # Flower — Celery task monitoring UI (dev only)
+  flower:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: celery -A app.workers.celery_app flower --port=5555
+    ports:
+      - "5555:5555"
+    networks:
+      - internal
+    depends_on:
+      - redis
+    environment:
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://localhost:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://localhost:6379/1}
