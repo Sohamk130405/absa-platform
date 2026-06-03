@@ -43,6 +43,31 @@ def parse_pdf(file_path: str) -> list[RawTransaction]:
     return transactions
 
 
+def parse_pdf_text(file_path: str, max_pages: int = 3) -> str:
+    """
+    Extract raw text from first N pages of a PDF for enrichment.
+    
+    Used to extract bank name, account number, account holder, etc.
+    
+    Args:
+        file_path: Path to PDF file
+        max_pages: Maximum number of pages to extract text from (default 3)
+        
+    Returns:
+        Concatenated raw text from all pages sampled
+    """
+    text_parts: list[str] = []
+    try:
+        with pdfplumber.open(file_path) as pdf:
+            for page in pdf.pages[:max_pages]:
+                page_text = page.extract_text()
+                if page_text:
+                    text_parts.append(page_text)
+    except Exception:
+        return ""
+    return "\n".join(text_parts)
+
+
 def _parse_table(table: list[list], page_num: int) -> list[RawTransaction]:
     """Parse a structured table extracted by pdfplumber."""
     transactions = []

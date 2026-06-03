@@ -128,3 +128,49 @@ def ocr_file(file_path: str) -> list[RawTransaction]:
     if ext == ".pdf":
         return ocr_scanned_pdf(file_path)
     return ocr_image_file(file_path)
+
+
+def ocr_file_text(file_path: str, max_pages: int = 3) -> str:
+    """
+    Extract raw text from OCR for enrichment purposes.
+    
+    Used to extract bank name, account number, account holder, etc.
+    Processes only first N pages for performance.
+    
+    Args:
+        file_path: Path to PDF or image file
+        max_pages: Maximum number of pages to process (default 3)
+        
+    Returns:
+        Extracted raw text from OCR
+    """
+    ext = Path(file_path).suffix.lower()
+    
+    if ext == ".pdf":
+        try:
+            from pdf2image import convert_from_path
+        except ImportError:
+            return ""
+        
+        text_parts: list[str] = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pages = convert_from_path(file_path, dpi=300, output_folder=tmpdir)
+            for pil_page in pages[:max_pages]:
+                img = cv2.cvtColor(np.array(pil_page), cv2.COLOR_RGB2BGR)
+                processed = preprocess_image(img)
+                text = pytesseract.image_to_string(
+                    Image.fromarray(processed), config=TESS_CONFIG
+                )
+                text_parts.append(text)
+        
+        return "\n".join(text_parts)
+    else:
+        # Standalone image file
+        img = cv2.imread(file_path)
+        if img is None:
+            return ""
+        processed = preprocess_image(img)
+        text = pytesseract.image_to_string(
+            Image.fromarray(processed), config=TESS_CONFIG
+        )
+        return text

@@ -1,0 +1,12 @@
+services:
+  backend:
+    env_file: .env.docker
+
+  worker:
+    env_file: .env.docker
+
+  frontend:
+    env_file: .env.docker
+
+  flower:
+    env_file: .env.docker

@@ -75,12 +75,54 @@ def _run_pipeline(db: Session, statement_id: str, task):
     from app.services.standardization.normalizer import normalize_batch
     norm_txns = normalize_batch(raw_txns)
 
+    # Validate balance continuity
+    from app.services.ingestion.validator import validate_balance_continuity
+    validation = validate_balance_continuity(norm_txns)
+    if not validation.is_valid and validation.confidence < 0.7:
+        logger.warning(f"Balance validation failed with low confidence: {validation.details}")
+    else:
+        logger.info(f"Balance validation passed. Confidence: {validation.confidence:.2f}")
+
+    # Enrichment: extract bank, account info from first page
+    _update_state(task, "enriching")
+    raw_text = ""
+    if fmt == FileFormat.PDF_NATIVE:
+        from app.services.ingestion.pdf_parser import parse_pdf_text
+        raw_text = parse_pdf_text(stmt.file_path)
+    elif fmt == FileFormat.PDF_SCANNED or fmt == FileFormat.IMAGE:
+        from app.services.ingestion.ocr_engine import ocr_file_text
+        raw_text = ocr_file_text(stmt.file_path)
+    
+    from app.services.standardization.enrichment import (
+        detect_bank,
+        extract_account_number,
+        extract_ifsc,
+        extract_account_holder,
+    )
+    
+    bank_name = detect_bank(raw_text) if raw_text else None
+    account_number = extract_account_number(raw_text) if raw_text else None
+    account_holder = extract_account_holder(raw_text) if raw_text else None
+    ifsc_code = extract_ifsc(raw_text) if raw_text else None
+    
+    stmt.bank_detected = bank_name
+
     inv_id = stmt.investigation_id
     account = db.query(Account).filter(Account.investigation_id == inv_id).first()
     if not account:
         account = Account(investigation_id=inv_id)
         db.add(account)
         db.flush()
+
+    # Update account with enrichment data
+    if account_number:
+        account.account_number = account_number
+    if account_holder:
+        account.account_holder = account_holder
+    if ifsc_code:
+        account.ifsc_code = ifsc_code
+    if bank_name:
+        account.bank_name = bank_name
 
     _update_state(task, "persisting_transactions")
     db_txns: list[Transaction] = []
@@ -154,6 +196,17 @@ def _run_pipeline(db: Session, statement_id: str, task):
             ))
     db.commit()
     logger.info(f"[process_upload] Complete for statement {statement_id}")
+    
+    # Store file in MinIO after successful processing
+    try:
+        _update_state(task, "storing_file")
+        from app.services.storage import get_storage
+        storage = get_storage()
+        object_name = f"statements/{stmt.id}/{stmt.filename}"
+        storage.upload_file(stmt.file_path, object_name)
+        logger.info(f"Stored processed file in MinIO: {object_name}")
+    except Exception as exc:
+        logger.warning(f"Failed to store file in MinIO: {exc}. Continuing with local storage.")
 
 
 def _update_state(task, step: str):

@@ -8,6 +8,7 @@ import { Upload, CheckCircle2, XCircle, FileText, Loader2, X } from "lucide-reac
 import { api } from "@/lib/api-client";
 import { getApiErrorMessage } from "@/lib/api-errors";
 import { cn, formatFileSize, getFileTypeIcon } from "@/lib/utils";
+import { useUploadStatus } from "@/hooks/useUploadStatus";
 
 const ACCEPTED = {
   "application/pdf": [".pdf"],
@@ -27,6 +28,102 @@ interface FileItem {
   status: UploadStatus;
   error?: string;
   statementId?: string;
+  taskId?: string;
+}
+
+// Progress stepper steps mapping
+const STEP_NAMES: Record<string, string> = {
+  uploaded: "Uploaded",
+  detecting_format: "Detecting format",
+  parsing: "Parsing",
+  normalising: "Normalizing",
+  enriching: "Enriching",
+  fraud_detection: "Fraud detection",
+  ml_analysis: "ML analysis",
+  storing_file: "Storing file",
+  complete: "Complete",
+};
+
+interface ProcessingStepperProps {
+  currentStep?: string;
+  isComplete: boolean;
+  isFailed: boolean;
+  error?: string;
+}
+
+function ProcessingStepper({
+  currentStep,
+  isComplete,
+  isFailed,
+  error,
+}: ProcessingStepperProps) {
+  const steps = [
+    "uploaded",
+    "detecting_format",
+    "parsing",
+    "normalising",
+    "enriching",
+    "fraud_detection",
+    "ml_analysis",
+    "storing_file",
+    "complete",
+  ];
+
+  const currentIdx = steps.indexOf(currentStep || "uploaded");
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        {steps.map((step, idx) => {
+          const isActive = idx === currentIdx;
+          const isPassed = idx < currentIdx;
+          const isCurrent = idx === currentIdx && !isComplete;
+
+          return (
+            <div key={step} className="flex items-center gap-3">
+              <div
+                className={cn(
+                  "w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold transition-all",
+                  isPassed ? "bg-risk-clean text-white" : isActive || isCurrent ? "bg-primary text-white" : "bg-secondary text-muted-foreground"
+                )}
+              >
+                {isPassed ? "✓" : idx + 1}
+              </div>
+              <span
+                className={cn(
+                  "text-sm transition-colors",
+                  isPassed || isActive ? "text-foreground font-medium" : "text-muted-foreground"
+                )}
+              >
+                {STEP_NAMES[step] || step}
+              </span>
+              {isCurrent && <Loader2 className="h-4 w-4 ml-auto animate-spin text-primary" />}
+            </div>
+          );
+        })}
+      </div>
+
+      {isComplete && (
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="p-4 rounded-lg bg-risk-clean/10 border border-risk-clean/30 text-risk-clean text-sm"
+        >
+          ✓ Analysis complete! You can now view the investigation.
+        </motion.div>
+      )}
+
+      {isFailed && (
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="p-4 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-sm"
+        >
+          <strong>Error:</strong> {error || "Processing failed. Please try again."}
+        </motion.div>
+      )}
+    </div>
+  );
 }
 
 export default function UploadPage() {
@@ -68,7 +165,14 @@ export default function UploadPage() {
         const res = await api.uploadStatement(manualInvId, item.file);
         setFiles((prev) =>
           prev.map((f) =>
-            f.id === item.id ? { ...f, status: "success", statementId: res.data.statement_id } : f
+            f.id === item.id
+              ? {
+                  ...f,
+                  status: "success",
+                  statementId: res.data.statement_id,
+                  taskId: res.data.task_id,
+                }
+              : f
           )
         );
       } catch (err) {
@@ -83,9 +187,12 @@ export default function UploadPage() {
     }
   };
 
-  const allDone = files.length > 0 && files.every((f) => f.status === "success");
+  const allDone = files.length > 0 && files.every((f) => f.status !== "uploading");
   const hasIdle = files.some((f) => f.status === "idle");
   const isUploading = files.some((f) => f.status === "uploading");
+
+  // Get first successfully uploaded file for tracking
+  const firstSuccessfulFile = files.find((f) => f.taskId);
 
   return (
     <div className="p-8 max-w-3xl mx-auto">
@@ -163,47 +270,28 @@ export default function UploadPage() {
             </div>
             <div className="divide-y divide-border">
               {files.map((item) => (
-                <motion.div
+                <FileItemRow
                   key={item.id}
-                  initial={{ opacity: 0, x: -8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 8 }}
-                  className="px-5 py-3.5 flex items-center gap-3"
-                >
-                  <span className="text-lg">{getFileTypeIcon(item.file.name)}</span>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium truncate">{item.file.name}</p>
-                    <p className="text-xs text-muted-foreground">{formatFileSize(item.file.size)}</p>
-                    {item.error && <p className="text-xs text-destructive mt-0.5">{item.error}</p>}
-                  </div>
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    {item.status === "uploading" && (
-                      <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                    )}
-                    {item.status === "success" && (
-                      <CheckCircle2 className="h-4 w-4 text-risk-clean" />
-                    )}
-                    {item.status === "error" && (
-                      <XCircle className="h-4 w-4 text-destructive" />
-                    )}
-                    {item.status === "idle" && (
-                      <button
-                        onClick={() => removeFile(item.id)}
-                        className="p-1 rounded text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </motion.div>
+                  item={item}
+                  onRemove={() => removeFile(item.id)}
+                />
               ))}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
+      {/* Processing stepper - show when file is being processed */}
+      {firstSuccessfulFile && firstSuccessfulFile.taskId && (
+        <ProcessingProgress
+          taskId={firstSuccessfulFile.taskId}
+          statementId={firstSuccessfulFile.statementId}
+          investigationId={manualInvId}
+        />
+      )}
+
       {/* Done state */}
-      {allDone && (
+      {allDone && !firstSuccessfulFile?.taskId && files.some((f) => f.status === "success") && (
         <motion.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
@@ -224,5 +312,98 @@ export default function UploadPage() {
         </motion.div>
       )}
     </div>
+  );
+}
+
+interface FileItemRowProps {
+  item: FileItem;
+  onRemove: () => void;
+}
+
+function FileItemRow({ item, onRemove }: FileItemRowProps) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, x: -8 }}
+      animate={{ opacity: 1, x: 0 }}
+      exit={{ opacity: 0, x: 8 }}
+      className="px-5 py-3.5 flex items-center gap-3"
+    >
+      <span className="text-lg">{getFileTypeIcon(item.file.name)}</span>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium truncate">{item.file.name}</p>
+        <p className="text-xs text-muted-foreground">{formatFileSize(item.file.size)}</p>
+        {item.error && <p className="text-xs text-destructive mt-0.5">{item.error}</p>}
+      </div>
+      <div className="flex items-center gap-2 flex-shrink-0">
+        {item.status === "uploading" && (
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />
+        )}
+        {item.status === "success" && (
+          <CheckCircle2 className="h-4 w-4 text-risk-clean" />
+        )}
+        {item.status === "error" && (
+          <XCircle className="h-4 w-4 text-destructive" />
+        )}
+        {item.status === "idle" && (
+          <button
+            onClick={onRemove}
+            className="p-1 rounded text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+interface ProcessingProgressProps {
+  taskId: string;
+  statementId?: string;
+  investigationId: string;
+}
+
+function ProcessingProgress({
+  taskId,
+  statementId,
+  investigationId,
+}: ProcessingProgressProps) {
+  const router = useRouter();
+  const { state, step, isComplete, isFailed, error } = useUploadStatus(taskId);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="glass rounded-xl p-6 mt-6"
+    >
+      <h3 className="text-lg font-semibold mb-4">Processing statement…</h3>
+      <ProcessingStepper
+        currentStep={step}
+        isComplete={isComplete}
+        isFailed={isFailed}
+        error={error}
+      />
+
+      {/* Action buttons */}
+      <div className="flex gap-3 mt-6">
+        {isComplete && (
+          <button
+            onClick={() => router.push(`/dashboard/investigations/${investigationId}`)}
+            className="px-5 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-all flex-1"
+          >
+            View investigation →
+          </button>
+        )}
+        {isFailed && (
+          <button
+            onClick={() => window.location.reload()}
+            className="px-5 py-2.5 rounded-lg border border-border text-sm hover:bg-secondary transition-colors flex-1"
+          >
+            Retry
+          </button>
+        )}
+      </div>
+    </motion.div>
   );
 }
